@@ -35,7 +35,7 @@ jobs:
           }
 
           group = 'net.strudsmp'
-          version = '1.0.0'
+          version = '1.0.1'
 
           java {
               toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -59,10 +59,10 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudFriends
-          version: 1.0.0
+          version: 1.0.1
           main: net.strudsmp.friends.StrudFriendsPlugin
           api-version: '1.21'
-          softdepend: [Vault, Strudeconomy, floodgate, Geyser-Spigot]
+          softdepend: [Vault, Strudeconomy, StrudEconomy, StrudsTPA, StrudsCombat, floodgate, Geyser-Spigot]
           commands:
             friends:
               description: Open the StrudSMP Friends & Following GUI
@@ -103,7 +103,7 @@ jobs:
                   getCommand("unfollow").setTabCompleter(cmdHandler);
 
                   Bukkit.getPluginManager().registerEvents(new FriendEnforcementListener(this, friendManager), this);
-                  getLogger().info("StrudFriends enabled (Java Dialog UI + Bedrock Geyser compatible).");
+                  getLogger().info("StrudFriends v1.0.1 enabled (Instant Auto-TPA bypass + Java Dialog UI + Bedrock Geyser compatible).");
               }
 
               @Override
@@ -465,7 +465,7 @@ jobs:
                           ),
                           ActionButton.create(
                                   Component.text("Teleport", NamedTextColor.WHITE),
-                                  Component.text("Send a teleport request to " + targetName),
+                                  Component.text("Teleport to " + targetName),
                                   220,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
@@ -785,6 +785,7 @@ jobs:
           import net.kyori.adventure.text.Component;
           import net.kyori.adventure.text.format.NamedTextColor;
           import org.bukkit.Bukkit;
+          import org.bukkit.Sound;
           import org.bukkit.entity.Player;
           import org.bukkit.event.EventHandler;
           import org.bukkit.event.EventPriority;
@@ -792,7 +793,9 @@ jobs:
           import org.bukkit.event.player.PlayerCommandPreprocessEvent;
           import org.bukkit.event.player.PlayerJoinEvent;
           import org.bukkit.event.player.PlayerQuitEvent;
+          import org.bukkit.plugin.Plugin;
 
+          import java.lang.reflect.Method;
           import java.util.Set;
           import java.util.UUID;
 
@@ -800,8 +803,8 @@ jobs:
               private final StrudFriendsPlugin plugin;
               private final FriendManager manager;
 
-              private static final Set<String> MSG_CMDS = Set.of("msg", "tell", "w", "whisper", "m", "pm");
-              private static final Set<String> TPA_CMDS = Set.of("tpa", "tpahere", "call");
+              private static final Set<String> MSG_CMDS = Set.of("msg", "tell", "w", "whisper", "m", "pm", "emsg", "etell", "ew", "ewhisper");
+              private static final Set<String> TPA_CMDS = Set.of("tpa", "tpahere", "call", "etpa", "etpahere");
               private static final Set<String> PAY_CMDS = Set.of("pay", "sendmoney");
 
               public FriendEnforcementListener(StrudFriendsPlugin plugin, FriendManager manager) {
@@ -841,7 +844,20 @@ jobs:
                   }
               }
 
-              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              private boolean isInCombat(Player player) {
+                  Plugin combat = Bukkit.getPluginManager().getPlugin("StrudsCombat");
+                  if (combat != null && combat.isEnabled()) {
+                      try {
+                          Method m = combat.getClass().getMethod("isInCombat", UUID.class);
+                          Object res = m.invoke(combat, player.getUniqueId());
+                          if (res instanceof Boolean b) return b;
+                      } catch (Exception ignored) {}
+                  }
+                  return false;
+              }
+
+              // Runs at LOWEST so it intercepts /tpa BEFORE StrudsTPA opens its "Teleport Request - <player>" chest GUI
+              @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
               public void onCommand(PlayerCommandPreprocessEvent event) {
                   String raw = event.getMessage().substring(1).trim();
                   if (raw.isEmpty()) return;
@@ -861,12 +877,14 @@ jobs:
                   UUID targetId = target.getUniqueId();
                   FriendSettings targetSettings = manager.getSettings(targetId, senderId);
 
+                  // 1. Enforce "Can Message: ON/OFF"
                   if (MSG_CMDS.contains(cmd) && !targetSettings.canMessage) {
                       event.setCancelled(true);
                       sender.sendMessage(Component.text(target.getName() + " has disabled private messages from you.", NamedTextColor.RED));
                       return;
                   }
 
+                  // 2. Enforce "Can Pay You: ON/OFF" & "See Payment Activity"
                   if (PAY_CMDS.contains(cmd)) {
                       if (!targetSettings.canPayYou) {
                           event.setCancelled(true);
@@ -884,18 +902,40 @@ jobs:
                       return;
                   }
 
+                  // 3. Enforce "Can Teleport Request: ON/OFF" & Instant Auto-Accept TPAs (bypasses StrudsTPA chest GUI)
                   if (TPA_CMDS.contains(cmd)) {
                       if (!targetSettings.canTeleportRequest) {
                           event.setCancelled(true);
                           sender.sendMessage(Component.text(target.getName() + " has disabled teleport requests from you.", NamedTextColor.RED));
                           return;
                       }
-                      if (cmd.equals("tpa") && targetSettings.autoAcceptTpas) {
-                          Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                              if (target.isOnline() && sender.isOnline()) {
-                                  target.performCommand("tpaccept");
-                              }
-                          }, 3L);
+
+                      if (targetSettings.autoAcceptTpas) {
+                          event.setCancelled(true);
+
+                          if (isInCombat(sender) || isInCombat(target)) {
+                              sender.sendMessage(Component.text("Cannot teleport while either player is in combat!", NamedTextColor.RED));
+                              return;
+                          }
+
+                          boolean isHere = cmd.equals("tpahere") || cmd.equals("etpahere");
+                          if (isHere) {
+                              target.teleportAsync(sender.getLocation()).thenAccept(ok -> {
+                                  if (ok) {
+                                      sender.sendMessage(Component.text("✔ Auto-accepted! Teleported " + target.getName() + " to you.", NamedTextColor.GREEN));
+                                      target.sendMessage(Component.text("✔ Auto-accepted " + sender.getName() + "'s /tpahere.", NamedTextColor.GREEN));
+                                      target.playSound(target.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
+                                  }
+                              });
+                          } else {
+                              sender.teleportAsync(target.getLocation()).thenAccept(ok -> {
+                                  if (ok) {
+                                      sender.sendMessage(Component.text("✔ Auto-accepted by " + target.getName() + "! Teleported immediately.", NamedTextColor.GREEN));
+                                      target.sendMessage(Component.text("✔ Auto-accepted " + sender.getName() + "'s teleport request.", NamedTextColor.GREEN));
+                                      sender.playSound(sender.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
+                                  }
+                              });
+                          }
                       }
                   }
               }
