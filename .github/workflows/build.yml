@@ -9,9 +9,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -22,6 +19,888 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.12'
+
+      - name: Generate Project & Source Files
+        run: |
+          mkdir -p src/main/resources
+          mkdir -p src/main/java/net/strudsmp/friends
+
+          cat << 'EOF' > settings.gradle
+          rootProject.name = 'StrudFriends'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'java'
+          }
+
+          group = 'net.strudsmp'
+          version = '1.0.0'
+
+          java {
+              toolchain.languageVersion = JavaLanguageVersion.of(21)
+          }
+
+          repositories {
+              mavenCentral()
+              maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+              maven { url = 'https://jitpack.io' }
+          }
+
+          dependencies {
+              compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+              compileOnly 'com.github.MilkBowl:VaultAPI:1.7.1'
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/plugin.yml
+          name: StrudFriends
+          version: 1.0.0
+          main: net.strudsmp.friends.StrudFriendsPlugin
+          api-version: '1.21'
+          softdepend: [Vault, Strudeconomy, floodgate, Geyser-Spigot]
+          commands:
+            friends:
+              description: Open the StrudSMP Friends & Following GUI
+              aliases: [friend, f]
+            follow:
+              description: Follow a player (mutual follows become Friends)
+              usage: /follow <player>
+            unfollow:
+              description: Unfollow a player
+              usage: /unfollow <player>
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/StrudFriendsPlugin.java
+          package net.strudsmp.friends;
+
+          import net.milkbowl.vault.economy.Economy;
+          import org.bukkit.Bukkit;
+          import org.bukkit.plugin.RegisteredServiceProvider;
+          import org.bukkit.plugin.java.JavaPlugin;
+
+          public class StrudFriendsPlugin extends JavaPlugin {
+              private FriendManager friendManager;
+              private FriendDialogGUI dialogGUI;
+              private Economy economy;
+
+              @Override
+              public void onEnable() {
+                  setupEconomy();
+                  this.friendManager = new FriendManager(this);
+                  this.dialogGUI = new FriendDialogGUI(this, friendManager);
+
+                  FriendCommandHandler cmdHandler = new FriendCommandHandler(this, friendManager, dialogGUI);
+                  getCommand("friends").setExecutor(cmdHandler);
+                  getCommand("friends").setTabCompleter(cmdHandler);
+                  getCommand("follow").setExecutor(cmdHandler);
+                  getCommand("follow").setTabCompleter(cmdHandler);
+                  getCommand("unfollow").setExecutor(cmdHandler);
+                  getCommand("unfollow").setTabCompleter(cmdHandler);
+
+                  Bukkit.getPluginManager().registerEvents(new FriendEnforcementListener(this, friendManager), this);
+                  getLogger().info("StrudFriends enabled (Java Dialog UI + Bedrock Geyser compatible).");
+              }
+
+              @Override
+              public void onDisable() {
+                  if (friendManager != null) {
+                      friendManager.save();
+                  }
+              }
+
+              private void setupEconomy() {
+                  if (getServer().getPluginManager().getPlugin("Vault") == null) return;
+                  RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
+                  if (rsp != null) {
+                      economy = rsp.getProvider();
+                  }
+              }
+
+              public Economy getEconomy() {
+                  return economy;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/FriendSettings.java
+          package net.strudsmp.friends;
+
+          import org.bukkit.configuration.ConfigurationSection;
+
+          public class FriendSettings {
+              public boolean seeActivity = true;
+              public boolean seeTransactions = true;
+              public boolean seePaymentActivity = true;
+              public boolean canMessage = true;
+              public boolean canTeleportRequest = true;
+              public boolean autoAcceptTpas = false;
+              public boolean canPayYou = true;
+
+              public void saveTo(ConfigurationSection sec) {
+                  sec.set("see-activity", seeActivity);
+                  sec.set("see-transactions", seeTransactions);
+                  sec.set("see-payment-activity", seePaymentActivity);
+                  sec.set("can-message", canMessage);
+                  sec.set("can-teleport-request", canTeleportRequest);
+                  sec.set("auto-accept-tpas", autoAcceptTpas);
+                  sec.set("can-pay-you", canPayYou);
+              }
+
+              public static FriendSettings loadFrom(ConfigurationSection sec) {
+                  FriendSettings s = new FriendSettings();
+                  if (sec == null) return s;
+                  s.seeActivity = sec.getBoolean("see-activity", true);
+                  s.seeTransactions = sec.getBoolean("see-transactions", true);
+                  s.seePaymentActivity = sec.getBoolean("see-payment-activity", true);
+                  s.canMessage = sec.getBoolean("can-message", true);
+                  s.canTeleportRequest = sec.getBoolean("can-teleport-request", true);
+                  s.autoAcceptTpas = sec.getBoolean("auto-accept-tpas", false);
+                  s.canPayYou = sec.getBoolean("can-pay-you", true);
+                  return s;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/FriendManager.java
+          package net.strudsmp.friends;
+
+          import org.bukkit.Bukkit;
+          import org.bukkit.OfflinePlayer;
+          import org.bukkit.configuration.ConfigurationSection;
+          import org.bukkit.configuration.file.YamlConfiguration;
+
+          import java.io.File;
+          import java.io.IOException;
+          import java.util.*;
+
+          public class FriendManager {
+              private final StrudFriendsPlugin plugin;
+              private final File dataFile;
+              private YamlConfiguration config;
+
+              private final Map<UUID, Map<UUID, FriendSettings>> follows = new HashMap<>();
+              private final Map<UUID, String> cachedNames = new HashMap<>();
+
+              public FriendManager(StrudFriendsPlugin plugin) {
+                  this.plugin = plugin;
+                  this.dataFile = new File(plugin.getDataFolder(), "friends.yml");
+                  load();
+              }
+
+              public void load() {
+                  if (!dataFile.exists()) {
+                      plugin.getDataFolder().mkdirs();
+                      try { dataFile.createNewFile(); } catch (IOException ignored) {}
+                  }
+                  config = YamlConfiguration.loadConfiguration(dataFile);
+                  follows.clear();
+                  cachedNames.clear();
+
+                  ConfigurationSection namesSec = config.getConfigurationSection("names");
+                  if (namesSec != null) {
+                      for (String uuidStr : namesSec.getKeys(false)) {
+                          cachedNames.put(UUID.fromString(uuidStr), namesSec.getString(uuidStr));
+                      }
+                  }
+
+                  ConfigurationSection playersSec = config.getConfigurationSection("players");
+                  if (playersSec != null) {
+                      for (String ownerStr : playersSec.getKeys(false)) {
+                          UUID owner = UUID.fromString(ownerStr);
+                          Map<UUID, FriendSettings> targetMap = new LinkedHashMap<>();
+                          ConfigurationSection targetsSec = playersSec.getConfigurationSection(ownerStr);
+                          if (targetsSec != null) {
+                              for (String targetStr : targetsSec.getKeys(false)) {
+                                  UUID target = UUID.fromString(targetStr);
+                                  targetMap.put(target, FriendSettings.loadFrom(targetsSec.getConfigurationSection(targetStr)));
+                              }
+                          }
+                          follows.put(owner, targetMap);
+                      }
+                  }
+              }
+
+              public void save() {
+                  config = new YamlConfiguration();
+                  for (Map.Entry<UUID, String> entry : cachedNames.entrySet()) {
+                      config.set("names." + entry.getKey(), entry.getValue());
+                  }
+                  for (Map.Entry<UUID, Map<UUID, FriendSettings>> ownerEntry : follows.entrySet()) {
+                      for (Map.Entry<UUID, FriendSettings> targetEntry : ownerEntry.getValue().entrySet()) {
+                          ConfigurationSection sec = config.createSection("players." + ownerEntry.getKey() + "." + targetEntry.getKey());
+                          targetEntry.getValue().saveTo(sec);
+                      }
+                  }
+                  try { config.save(dataFile); } catch (IOException e) { e.printStackTrace(); }
+              }
+
+              public void cacheName(UUID uuid, String name) {
+                  cachedNames.put(uuid, name);
+              }
+
+              public UUID findUUIDByName(String name) {
+                  for (Map.Entry<UUID, String> entry : cachedNames.entrySet()) {
+                      if (entry.getValue().equalsIgnoreCase(name)) {
+                          return entry.getKey();
+                      }
+                  }
+                  OfflinePlayer cached = Bukkit.getOfflinePlayerIfCached(name);
+                  return cached != null ? cached.getUniqueId() : null;
+              }
+
+              public String getName(UUID uuid) {
+                  OfflinePlayer op = Bukkit.getOfflinePlayer(uuid);
+                  if (op.getName() != null) {
+                      cachedNames.put(uuid, op.getName());
+                      return op.getName();
+                  }
+                  return cachedNames.getOrDefault(uuid, uuid.toString().substring(0, 8));
+              }
+
+              public boolean isFollowing(UUID viewer, UUID target) {
+                  return follows.containsKey(viewer) && follows.get(viewer).containsKey(target);
+              }
+
+              public boolean areMutualFriends(UUID a, UUID b) {
+                  return isFollowing(a, b) && isFollowing(b, a);
+              }
+
+              public boolean follow(UUID viewer, UUID target) {
+                  if (viewer.equals(target) || isFollowing(viewer, target)) return false;
+                  follows.computeIfAbsent(viewer, k -> new LinkedHashMap<>()).put(target, new FriendSettings());
+                  save();
+                  return true;
+              }
+
+              public boolean unfollow(UUID viewer, UUID target) {
+                  if (!isFollowing(viewer, target)) return false;
+                  follows.get(viewer).remove(target);
+                  save();
+                  return true;
+              }
+
+              public FriendSettings getSettings(UUID owner, UUID target) {
+                  return follows.computeIfAbsent(owner, k -> new LinkedHashMap<>())
+                                .computeIfAbsent(target, k -> new FriendSettings());
+              }
+
+              public Set<UUID> getFollowing(UUID viewer) {
+                  return follows.getOrDefault(viewer, Collections.emptyMap()).keySet();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/FriendDialogGUI.java
+          package net.strudsmp.friends;
+
+          import io.papermc.paper.dialog.Dialog;
+          import io.papermc.paper.registry.data.dialog.ActionButton;
+          import io.papermc.paper.registry.data.dialog.DialogBase;
+          import io.papermc.paper.registry.data.dialog.action.DialogAction;
+          import io.papermc.paper.registry.data.dialog.body.DialogBody;
+          import io.papermc.paper.registry.data.dialog.input.DialogInput;
+          import io.papermc.paper.registry.data.dialog.type.DialogType;
+          import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.event.ClickCallback;
+          import net.kyori.adventure.text.format.NamedTextColor;
+          import net.kyori.adventure.text.format.TextDecoration;
+          import org.bukkit.Bukkit;
+          import org.bukkit.OfflinePlayer;
+          import org.bukkit.Statistic;
+          import org.bukkit.entity.Player;
+
+          import java.text.NumberFormat;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class FriendDialogGUI {
+              private final StrudFriendsPlugin plugin;
+              private final FriendManager manager;
+
+              public FriendDialogGUI(StrudFriendsPlugin plugin, FriendManager manager) {
+                  this.plugin = plugin;
+                  this.manager = manager;
+              }
+
+              public void openMainFriendsMenu(Player viewer) {
+                  List<UUID> following = new ArrayList<>(manager.getFollowing(viewer.getUniqueId()));
+                  following.sort(Comparator
+                          .comparing((UUID id) -> Bukkit.getPlayer(id) == null)
+                          .thenComparing(id -> !manager.areMutualFriends(viewer.getUniqueId(), id))
+                          .thenComparing(manager::getName, String.CASE_INSENSITIVE_ORDER));
+
+                  List<ActionButton> buttons = new ArrayList<>();
+
+                  buttons.add(ActionButton.create(
+                          Component.text("+ Follow / Add Player", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD),
+                          Component.text("Follow a player by username"),
+                          220,
+                          DialogAction.customClick((response, audience) -> {
+                              if (audience instanceof Player p) openAddFollowDialog(p);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  ));
+
+                  for (UUID targetId : following) {
+                      String targetName = manager.getName(targetId);
+                      Player onlineTarget = Bukkit.getPlayer(targetId);
+                      boolean online = onlineTarget != null && onlineTarget.isOnline();
+                      boolean mutual = manager.areMutualFriends(viewer.getUniqueId(), targetId);
+
+                      Component statusDot = online
+                              ? Component.text("● ", NamedTextColor.GREEN)
+                              : Component.text("● ", NamedTextColor.DARK_GRAY);
+
+                      Component tag = mutual
+                              ? Component.text(" [Friend]", NamedTextColor.GOLD)
+                              : Component.text(" [Following]", NamedTextColor.GRAY);
+
+                      Component label = Component.empty()
+                              .append(statusDot)
+                              .append(Component.text(targetName, online ? NamedTextColor.WHITE : NamedTextColor.GRAY))
+                              .append(tag);
+
+                      Component hover = online
+                              ? Component.text("Online • Click to view options", NamedTextColor.GREEN)
+                              : Component.text("Offline • Click to view options", NamedTextColor.GRAY);
+
+                      buttons.add(ActionButton.create(
+                              label,
+                              hover,
+                              220,
+                              DialogAction.customClick((response, audience) -> {
+                                  if (audience instanceof Player p) openFriendProfileMenu(p, targetId);
+                              }, ClickCallback.Options.builder().uses(1).build())
+                      ));
+                  }
+
+                  ActionButton closeBtn = ActionButton.create(
+                          Component.text("Close", NamedTextColor.WHITE),
+                          null,
+                          120,
+                          null
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(viewer.getName() + "  Friends", NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(
+                                          Component.text("Following: " + following.size() + " players", NamedTextColor.GRAY)
+                                  )))
+                                  .build())
+                          .type(DialogType.multiAction(buttons).exitAction(closeBtn).columns(1).build())
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+
+              public void openAddFollowDialog(Player viewer) {
+                  ActionButton confirmBtn = ActionButton.create(
+                          Component.text("Follow Player", NamedTextColor.GREEN),
+                          null,
+                          150,
+                          DialogAction.customClick((response, audience) -> {
+                              if (audience instanceof Player p) {
+                                  String input = response.getText("target_name");
+                                  if (input != null && !input.isBlank()) {
+                                      p.performCommand("follow " + input.trim());
+                                  }
+                                  Bukkit.getScheduler().runTaskLater(plugin, () -> openMainFriendsMenu(p), 2L);
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          120,
+                          DialogAction.customClick((response, audience) -> {
+                              if (audience instanceof Player p) openMainFriendsMenu(p);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text("Follow a Player", NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(
+                                          Component.text("Enter their exact username (include '.' prefix for Bedrock players).", NamedTextColor.GRAY)
+                                  )))
+                                  .inputs(List.of(DialogInput.text("target_name", Component.text("Player Username")).build()))
+                                  .build())
+                          .type(DialogType.confirmation(confirmBtn, backBtn))
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+
+              public void openFriendProfileMenu(Player viewer, UUID targetId) {
+                  String targetName = manager.getName(targetId);
+                  Player onlineTarget = Bukkit.getPlayer(targetId);
+                  boolean online = onlineTarget != null && onlineTarget.isOnline();
+                  boolean mutual = manager.areMutualFriends(viewer.getUniqueId(), targetId);
+
+                  Component subHeader = Component.empty()
+                          .append(Component.text(targetName, NamedTextColor.WHITE, TextDecoration.BOLD))
+                          .append(Component.text(online ? "  ● Online" : "  ● Offline", online ? NamedTextColor.GREEN : NamedTextColor.GRAY))
+                          .append(mutual ? Component.text("  [Mutual Friend]", NamedTextColor.GOLD) : Component.empty());
+
+                  List<ActionButton> buttons = List.of(
+                          ActionButton.create(
+                                  Component.text("View Stats", NamedTextColor.WHITE),
+                                  Component.text("View " + targetName + "'s stats"),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) openStatsDialog(p, targetId);
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("Pay", NamedTextColor.WHITE),
+                                  Component.text("Send money to " + targetName),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) openPayDialog(p, targetId);
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("Teleport", NamedTextColor.WHITE),
+                                  Component.text("Send a teleport request to " + targetName),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          p.performCommand("tpa " + targetName);
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("Settings", NamedTextColor.WHITE),
+                                  Component.text("Configure permissions for " + targetName),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          ),
+                          ActionButton.create(
+                                  Component.text("Unfollow", NamedTextColor.RED),
+                                  Component.text("Stop following " + targetName),
+                                  220,
+                                  DialogAction.customClick((r, a) -> {
+                                      if (a instanceof Player p) {
+                                          p.performCommand("unfollow " + targetName);
+                                          Bukkit.getScheduler().runTaskLater(plugin, () -> openMainFriendsMenu(p), 2L);
+                                      }
+                                  }, ClickCallback.Options.builder().uses(1).build())
+                          )
+                  );
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          140,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) openMainFriendsMenu(p);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(targetName + "  Friends", NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(subHeader)))
+                                  .build())
+                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+
+              public void openFriendSettingsMenu(Player viewer, UUID targetId) {
+                  String targetName = manager.getName(targetId);
+                  FriendSettings settings = manager.getSettings(viewer.getUniqueId(), targetId);
+
+                  List<ActionButton> buttons = List.of(
+                          toggleButton("See Activity", settings.seeActivity, viewer, targetId, () -> settings.seeActivity = !settings.seeActivity),
+                          toggleButton("See Transactions", settings.seeTransactions, viewer, targetId, () -> settings.seeTransactions = !settings.seeTransactions),
+                          toggleButton("See Payment Activity", settings.seePaymentActivity, viewer, targetId, () -> settings.seePaymentActivity = !settings.seePaymentActivity),
+                          toggleButton("Can Message", settings.canMessage, viewer, targetId, () -> settings.canMessage = !settings.canMessage),
+                          toggleButton("Can Teleport Request", settings.canTeleportRequest, viewer, targetId, () -> settings.canTeleportRequest = !settings.canTeleportRequest),
+                          toggleButton("Auto Accept TPAs", settings.autoAcceptTpas, viewer, targetId, () -> settings.autoAcceptTpas = !settings.autoAcceptTpas),
+                          toggleButton("Can Pay You", settings.canPayYou, viewer, targetId, () -> settings.canPayYou = !settings.canPayYou)
+                  );
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          220,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) openFriendProfileMenu(p, targetId);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(targetName + " — Settings", NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(Component.text(targetName, NamedTextColor.WHITE))))
+                                  .build())
+                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+
+              private ActionButton toggleButton(String label, boolean state, Player viewer, UUID targetId, Runnable toggler) {
+                  Component text = Component.text(label + ": ", NamedTextColor.WHITE)
+                          .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED));
+
+                  return ActionButton.create(
+                          text,
+                          Component.text("Click to toggle " + label),
+                          220,
+                          DialogAction.customClick((r, a) -> {
+                              toggler.run();
+                              manager.save();
+                              if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+              }
+
+              public void openStatsDialog(Player viewer, UUID targetId) {
+                  String targetName = manager.getName(targetId);
+                  OfflinePlayer op = Bukkit.getOfflinePlayer(targetId);
+                  Player onlineTarget = Bukkit.getPlayer(targetId);
+                  FriendSettings theirSettings = manager.getSettings(targetId, viewer.getUniqueId());
+
+                  List<DialogBody> lines = new ArrayList<>();
+                  boolean online = onlineTarget != null && onlineTarget.isOnline();
+                  lines.add(DialogBody.plainMessage(Component.text("Status: ", NamedTextColor.GRAY)
+                          .append(Component.text(online ? "Online" : "Offline", online ? NamedTextColor.GREEN : NamedTextColor.RED))));
+
+                  if (!theirSettings.seeActivity) {
+                      lines.add(DialogBody.plainMessage(Component.text(targetName + " has hidden their activity & stats.", NamedTextColor.RED)));
+                  } else {
+                      long ticks = op.getStatistic(Statistic.PLAY_ONE_MINUTE);
+                      long hours = ticks / (20L * 3600L);
+                      long minutes = (ticks % (20L * 3600L)) / (20L * 60L);
+                      int kills = op.getStatistic(Statistic.PLAYER_KILLS);
+                      int deaths = op.getStatistic(Statistic.DEATHS);
+
+                      lines.add(DialogBody.plainMessage(Component.text("Playtime: ", NamedTextColor.GRAY)
+                              .append(Component.text(hours + "h " + minutes + "m", NamedTextColor.WHITE))));
+                      lines.add(DialogBody.plainMessage(Component.text("Kills / Deaths: ", NamedTextColor.GRAY)
+                              .append(Component.text(kills + " / " + deaths, NamedTextColor.WHITE))));
+
+                      if (plugin.getEconomy() != null) {
+                          String bal = NumberFormat.getCurrencyInstance(Locale.US).format(plugin.getEconomy().getBalance(op));
+                          lines.add(DialogBody.plainMessage(Component.text("Balance: ", NamedTextColor.GRAY)
+                                  .append(Component.text(bal, NamedTextColor.GREEN))));
+                      }
+
+                      if (online) {
+                          lines.add(DialogBody.plainMessage(Component.text("World: ", NamedTextColor.GRAY)
+                                  .append(Component.text(onlineTarget.getWorld().getName(), NamedTextColor.AQUA))));
+                      } else if (op.getLastSeen() > 0) {
+                          String seen = new SimpleDateFormat("MMM dd, HH:mm").format(new Date(op.getLastSeen()));
+                          lines.add(DialogBody.plainMessage(Component.text("Last Seen: ", NamedTextColor.GRAY)
+                                  .append(Component.text(seen, NamedTextColor.WHITE))));
+                      }
+                  }
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          140,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) openFriendProfileMenu(p, targetId);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text(targetName + " — Stats", NamedTextColor.WHITE))
+                                  .body(lines)
+                                  .build())
+                          .type(DialogType.notice(backBtn))
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+
+              public void openPayDialog(Player viewer, UUID targetId) {
+                  String targetName = manager.getName(targetId);
+
+                  ActionButton sendBtn = ActionButton.create(
+                          Component.text("Send Payment", NamedTextColor.GREEN),
+                          null,
+                          150,
+                          DialogAction.customClick((response, audience) -> {
+                              if (audience instanceof Player p) {
+                                  String amt = response.getText("pay_amount");
+                                  if (amt != null && !amt.isBlank()) {
+                                      p.performCommand("pay " + targetName + " " + amt.trim());
+                                  }
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  ActionButton backBtn = ActionButton.create(
+                          Component.text("Back", NamedTextColor.WHITE),
+                          null,
+                          120,
+                          DialogAction.customClick((r, a) -> {
+                              if (a instanceof Player p) openFriendProfileMenu(p, targetId);
+                          }, ClickCallback.Options.builder().uses(1).build())
+                  );
+
+                  Dialog dialog = Dialog.create(builder -> builder.empty()
+                          .base(DialogBase.builder(Component.text("Pay " + targetName, NamedTextColor.WHITE))
+                                  .body(List.of(DialogBody.plainMessage(Component.text("Enter amount to send:", NamedTextColor.GRAY))))
+                                  .inputs(List.of(DialogInput.text("pay_amount", Component.text("Amount")).build()))
+                                  .build())
+                          .type(DialogType.confirmation(sendBtn, backBtn))
+                  );
+
+                  viewer.showDialog(dialog);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/FriendCommandHandler.java
+          package net.strudsmp.friends;
+
+          import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.event.ClickEvent;
+          import net.kyori.adventure.text.format.NamedTextColor;
+          import net.kyori.adventure.text.format.TextDecoration;
+          import org.bukkit.Bukkit;
+          import org.bukkit.OfflinePlayer;
+          import org.bukkit.command.*;
+          import org.bukkit.entity.Player;
+
+          import java.util.*;
+
+          public class FriendCommandHandler implements CommandExecutor, TabCompleter {
+              private final StrudFriendsPlugin plugin;
+              private final FriendManager manager;
+              private final FriendDialogGUI gui;
+
+              public FriendCommandHandler(StrudFriendsPlugin plugin, FriendManager manager, FriendDialogGUI gui) {
+                  this.plugin = plugin;
+                  this.manager = manager;
+                  this.gui = gui;
+              }
+
+              @Override
+              public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+                  if (!(sender instanceof Player player)) {
+                      sender.sendMessage("Only players can use this command.");
+                      return true;
+                  }
+
+                  String cmd = command.getName().toLowerCase();
+
+                  if (cmd.equals("friends")) {
+                      gui.openMainFriendsMenu(player);
+                      return true;
+                  }
+
+                  if (args.length < 1) {
+                      player.sendMessage(Component.text("Usage: /" + cmd + " <player>", NamedTextColor.RED));
+                      return true;
+                  }
+
+                  String targetInput = args[0];
+                  Player onlineTarget = Bukkit.getPlayerExact(targetInput);
+                  UUID targetId = onlineTarget != null ? onlineTarget.getUniqueId() : manager.findUUIDByName(targetInput);
+
+                  if (targetId == null) {
+                      OfflinePlayer op = Bukkit.getOfflinePlayer(targetInput);
+                      if (op.hasPlayedBefore() || op.isOnline()) {
+                          targetId = op.getUniqueId();
+                      }
+                  }
+
+                  if (targetId == null) {
+                      player.sendMessage(Component.text("Player '" + targetInput + "' has never joined StrudSMP.", NamedTextColor.RED));
+                      return true;
+                  }
+
+                  if (targetId.equals(player.getUniqueId())) {
+                      player.sendMessage(Component.text("You cannot follow yourself.", NamedTextColor.RED));
+                      return true;
+                  }
+
+                  String targetName = onlineTarget != null ? onlineTarget.getName() : manager.getName(targetId);
+                  manager.cacheName(targetId, targetName);
+
+                  if (cmd.equals("follow")) {
+                      if (!manager.follow(player.getUniqueId(), targetId)) {
+                          player.sendMessage(Component.text("You are already following " + targetName + ".", NamedTextColor.YELLOW));
+                          return true;
+                      }
+
+                      boolean becameFriends = manager.areMutualFriends(player.getUniqueId(), targetId);
+                      if (becameFriends) {
+                          player.sendMessage(Component.text("★ You and " + targetName + " are now Mutual Friends!", NamedTextColor.GOLD, TextDecoration.BOLD));
+                          if (onlineTarget != null) {
+                              onlineTarget.sendMessage(Component.text("★ " + player.getName() + " followed you back — you are now Mutual Friends!", NamedTextColor.GOLD, TextDecoration.BOLD));
+                          }
+                      } else {
+                          player.sendMessage(Component.text("✔ You are now following " + targetName + ".", NamedTextColor.GREEN));
+                          if (onlineTarget != null) {
+                              onlineTarget.sendMessage(Component.text(player.getName() + " started following you! ", NamedTextColor.LIGHT_PURPLE)
+                                      .append(Component.text("[Click to Follow Back]", NamedTextColor.GREEN, TextDecoration.BOLD)
+                                              .clickEvent(ClickEvent.runCommand("/follow " + player.getName()))));
+                          }
+                      }
+                      return true;
+                  }
+
+                  if (cmd.equals("unfollow")) {
+                      if (!manager.unfollow(player.getUniqueId(), targetId)) {
+                          player.sendMessage(Component.text("You are not following " + targetName + ".", NamedTextColor.YELLOW));
+                          return true;
+                      }
+                      player.sendMessage(Component.text("✖ You unfollowed " + targetName + ".", NamedTextColor.RED));
+                      return true;
+                  }
+
+                  return true;
+              }
+
+              @Override
+              public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+                  if (args.length != 1) return Collections.emptyList();
+                  String prefix = args[0].toLowerCase();
+                  List<String> matches = new ArrayList<>();
+                  for (Player p : Bukkit.getOnlinePlayers()) {
+                      if (p.getName().toLowerCase().startsWith(prefix)) {
+                          matches.add(p.getName());
+                      }
+                  }
+                  return matches;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/net/strudsmp/friends/FriendEnforcementListener.java
+          package net.strudsmp.friends;
+
+          import net.kyori.adventure.text.Component;
+          import net.kyori.adventure.text.format.NamedTextColor;
+          import org.bukkit.Bukkit;
+          import org.bukkit.entity.Player;
+          import org.bukkit.event.EventHandler;
+          import org.bukkit.event.EventPriority;
+          import org.bukkit.event.Listener;
+          import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+          import org.bukkit.event.player.PlayerJoinEvent;
+          import org.bukkit.event.player.PlayerQuitEvent;
+
+          import java.util.Set;
+          import java.util.UUID;
+
+          public class FriendEnforcementListener implements Listener {
+              private final StrudFriendsPlugin plugin;
+              private final FriendManager manager;
+
+              private static final Set<String> MSG_CMDS = Set.of("msg", "tell", "w", "whisper", "m", "pm");
+              private static final Set<String> TPA_CMDS = Set.of("tpa", "tpahere", "call");
+              private static final Set<String> PAY_CMDS = Set.of("pay", "sendmoney");
+
+              public FriendEnforcementListener(StrudFriendsPlugin plugin, FriendManager manager) {
+                  this.plugin = plugin;
+                  this.manager = manager;
+              }
+
+              @EventHandler
+              public void onJoin(PlayerJoinEvent event) {
+                  Player joined = event.getPlayer();
+                  manager.cacheName(joined.getUniqueId(), joined.getName());
+
+                  for (Player online : Bukkit.getOnlinePlayers()) {
+                      if (online.equals(joined)) continue;
+                      if (manager.isFollowing(online.getUniqueId(), joined.getUniqueId())) {
+                          FriendSettings targetSettings = manager.getSettings(joined.getUniqueId(), online.getUniqueId());
+                          if (targetSettings.seeActivity) {
+                              online.sendMessage(Component.text("● ", NamedTextColor.GREEN)
+                                      .append(Component.text(joined.getName() + " came online.", NamedTextColor.GRAY)));
+                          }
+                      }
+                  }
+              }
+
+              @EventHandler
+              public void onQuit(PlayerQuitEvent event) {
+                  Player left = event.getPlayer();
+                  for (Player online : Bukkit.getOnlinePlayers()) {
+                      if (online.equals(left)) continue;
+                      if (manager.isFollowing(online.getUniqueId(), left.getUniqueId())) {
+                          FriendSettings targetSettings = manager.getSettings(left.getUniqueId(), online.getUniqueId());
+                          if (targetSettings.seeActivity) {
+                              online.sendMessage(Component.text("● ", NamedTextColor.DARK_GRAY)
+                                      .append(Component.text(left.getName() + " went offline.", NamedTextColor.GRAY)));
+                          }
+                      }
+                  }
+              }
+
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              public void onCommand(PlayerCommandPreprocessEvent event) {
+                  String raw = event.getMessage().substring(1).trim();
+                  if (raw.isEmpty()) return;
+
+                  String[] parts = raw.split("\\s+");
+                  String cmd = parts[0].toLowerCase();
+                  if (cmd.contains(":")) {
+                      cmd = cmd.substring(cmd.indexOf(':') + 1);
+                  }
+
+                  if (parts.length < 2) return;
+                  Player sender = event.getPlayer();
+                  Player target = Bukkit.getPlayerExact(parts[1]);
+                  if (target == null || target.equals(sender)) return;
+
+                  UUID senderId = sender.getUniqueId();
+                  UUID targetId = target.getUniqueId();
+                  FriendSettings targetSettings = manager.getSettings(targetId, senderId);
+
+                  if (MSG_CMDS.contains(cmd) && !targetSettings.canMessage) {
+                      event.setCancelled(true);
+                      sender.sendMessage(Component.text(target.getName() + " has disabled private messages from you.", NamedTextColor.RED));
+                      return;
+                  }
+
+                  if (PAY_CMDS.contains(cmd)) {
+                      if (!targetSettings.canPayYou) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text(target.getName() + " has disabled payments from you.", NamedTextColor.RED));
+                          return;
+                      }
+                      if (parts.length >= 3 && targetSettings.seePaymentActivity) {
+                          Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                              if (target.isOnline()) {
+                                  target.sendMessage(Component.text("[Friends] ", NamedTextColor.LIGHT_PURPLE)
+                                          .append(Component.text(sender.getName() + " initiated a payment of $" + parts[2] + ".", NamedTextColor.GRAY)));
+                              }
+                          }, 2L);
+                      }
+                      return;
+                  }
+
+                  if (TPA_CMDS.contains(cmd)) {
+                      if (!targetSettings.canTeleportRequest) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text(target.getName() + " has disabled teleport requests from you.", NamedTextColor.RED));
+                          return;
+                      }
+                      if (cmd.equals("tpa") && targetSettings.autoAcceptTpas) {
+                          Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                              if (target.isOnline() && sender.isOnline()) {
+                                  target.performCommand("tpaccept");
+                              }
+                          }, 3L);
+                      }
+                  }
+              }
+          }
+          EOF
 
       - name: Build plugin JAR
         run: gradle clean jar
