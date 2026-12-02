@@ -35,7 +35,7 @@ jobs:
           }
 
           group = 'net.strudsmp'
-          version = '1.0.2'
+          version = '1.0.3'
 
           java {
               toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -59,7 +59,7 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudFriends
-          version: 1.0.2
+          version: 1.0.3
           main: net.strudsmp.friends.StrudFriendsPlugin
           api-version: '1.21'
           softdepend: [Vault, Strudeconomy, StrudEconomy, StrudsTPA, StrudsCombat, floodgate, Geyser-Spigot]
@@ -104,7 +104,7 @@ jobs:
 
                   Bukkit.getPluginManager().registerEvents(dialogGUI, this);
                   Bukkit.getPluginManager().registerEvents(new FriendEnforcementListener(this, friendManager), this);
-                  getLogger().info("StrudFriends v1.0.2 enabled (Fixed mutual follow + Player Head icons + Java/Bedrock compatible).");
+                  getLogger().info("StrudFriends v1.0.3 enabled.");
               }
 
               @Override
@@ -300,7 +300,6 @@ jobs:
                   return true;
               }
 
-              // Read-only lookup: NEVER inserts into follows!
               public FriendSettings getSettings(UUID owner, UUID target) {
                   Map<UUID, FriendSettings> map = follows.get(owner);
                   if (map != null && map.containsKey(target)) {
@@ -1012,15 +1011,6 @@ jobs:
                       if (!targetSettings.canPayYou) {
                           event.setCancelled(true);
                           sender.sendMessage(Component.text(target.getName() + " has disabled payments from you.", NamedTextColor.RED));
-                          return;
-                      }
-                      if (parts.length >= 3 && targetSettings.seePaymentActivity) {
-                          Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                              if (target.isOnline()) {
-                                  target.sendMessage(Component.text("[Friends] ", NamedTextColor.LIGHT_PURPLE)
-                                          .append(Component.text(sender.getName() + " initiated a payment of $" + parts[2] + ".", NamedTextColor.GRAY)));
-                              }
-                          }, 2L);
                       }
                       return;
                   }
