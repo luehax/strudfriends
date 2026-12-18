@@ -630,7 +630,6 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text(targetName + " — Friends", NamedTextColor.WHITE))
-                                  .afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(subHeader)))
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
@@ -664,7 +663,6 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text(targetName + " — Settings", NamedTextColor.WHITE))
-                                  .afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(Component.text(targetName, NamedTextColor.WHITE))))
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
