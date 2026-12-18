@@ -1106,8 +1106,8 @@ jobs:
                       return;
                   }
 
-                  Player target = Bukkit.getPlayerExact(parts[1]);
-                  if (target == null) target = Bukkit.getPlayer(parts[1]);
+                  Player exactTarget = Bukkit.getPlayerExact(parts[1]);
+                  final Player target = exactTarget != null ? exactTarget : Bukkit.getPlayer(parts[1]);
                   if (target == null || target.equals(sender)) return;
 
                   UUID senderId = sender.getUniqueId();
