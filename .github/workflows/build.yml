@@ -35,7 +35,7 @@ jobs:
           }
 
           group = 'net.strudsmp'
-          version = '1.0.4'
+          version = '1.0.5'
 
           java {
               toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -59,7 +59,7 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudFriends
-          version: 1.0.4
+          version: 1.0.5
           main: net.strudsmp.friends.StrudFriendsPlugin
           api-version: '1.21'
           softdepend: [Vault, Strudeconomy, StrudEconomy, StrudsTPA, StrudsCombat, floodgate, Geyser-Spigot]
@@ -78,19 +78,20 @@ jobs:
           cat << 'EOF' > src/main/java/net/strudsmp/friends/StrudFriendsPlugin.java
           package net.strudsmp.friends;
 
-          import net.milkbowl.vault.economy.Economy;
           import org.bukkit.Bukkit;
-          import org.bukkit.plugin.RegisteredServiceProvider;
+          import org.bukkit.OfflinePlayer;
+          import org.bukkit.plugin.Plugin;
           import org.bukkit.plugin.java.JavaPlugin;
+
+          import java.lang.reflect.Method;
+          import java.util.UUID;
 
           public class StrudFriendsPlugin extends JavaPlugin {
               private FriendManager friendManager;
               private FriendDialogGUI dialogGUI;
-              private Economy economy;
 
               @Override
               public void onEnable() {
-                  setupEconomy();
                   this.friendManager = new FriendManager(this);
                   this.dialogGUI = new FriendDialogGUI(this, friendManager);
 
@@ -104,7 +105,7 @@ jobs:
 
                   Bukkit.getPluginManager().registerEvents(dialogGUI, this);
                   Bukkit.getPluginManager().registerEvents(new FriendEnforcementListener(this, friendManager), this);
-                  getLogger().info("StrudFriends v1.0.4 enabled.");
+                  getLogger().info("StrudFriends v1.0.5 enabled.");
               }
 
               @Override
@@ -114,16 +115,31 @@ jobs:
                   }
               }
 
-              private void setupEconomy() {
-                  if (getServer().getPluginManager().getPlugin("Vault") == null) return;
-                  RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
-                  if (rsp != null) {
-                      economy = rsp.getProvider();
+              public Double getPlayerBalance(OfflinePlayer op) {
+                  if (op == null) return null;
+                  Plugin eco = Bukkit.getPluginManager().getPlugin("StrudEconomy");
+                  if (eco == null) eco = Bukkit.getPluginManager().getPlugin("DonutEconomy");
+                  if (eco != null && eco.isEnabled()) {
+                      try {
+                          Method m = eco.getClass().getMethod("getBalance", UUID.class);
+                          Object res = m.invoke(eco, op.getUniqueId());
+                          if (res instanceof Number n) return n.doubleValue();
+                      } catch (Throwable ignored) {}
                   }
-              }
-
-              public Economy getEconomy() {
-                  return economy;
+                  if (Bukkit.getPluginManager().getPlugin("Vault") != null) {
+                      try {
+                          Class<?> econClass = Class.forName("net.milkbowl.vault.economy.Economy");
+                          Object rsp = getServer().getServicesManager().getRegistration(econClass);
+                          if (rsp != null) {
+                              Object provider = rsp.getClass().getMethod("getProvider").invoke(rsp);
+                              if (provider != null) {
+                                  Object res = econClass.getMethod("getBalance", OfflinePlayer.class).invoke(provider, op);
+                                  if (res instanceof Number n) return n.doubleValue();
+                              }
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  return null;
               }
 
               public boolean isFollowing(java.util.UUID viewer, java.util.UUID target) {
@@ -785,8 +801,9 @@ jobs:
                       lines.add(DialogBody.plainMessage(Component.text("Kills / Deaths: ", NamedTextColor.GRAY)
                               .append(Component.text(kills + " / " + deaths, NamedTextColor.WHITE))));
 
-                      if (plugin.getEconomy() != null) {
-                          String bal = NumberFormat.getCurrencyInstance(Locale.US).format(plugin.getEconomy().getBalance(op));
+                      Double balVal = plugin.getPlayerBalance(op);
+                      if (balVal != null) {
+                          String bal = NumberFormat.getCurrencyInstance(Locale.US).format(balVal);
                           lines.add(DialogBody.plainMessage(Component.text("Balance: ", NamedTextColor.GRAY)
                                   .append(Component.text(bal, NamedTextColor.GREEN))));
                       }
@@ -1018,7 +1035,7 @@ jobs:
                           Method m = core.getClass().getMethod("canReceiveTpa", UUID.class, UUID.class, boolean.class);
                           Object res = m.invoke(core, sender, target, isHere);
                           if (res instanceof Boolean b) return b;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                   }
                   return true;
               }
@@ -1067,12 +1084,12 @@ jobs:
                           Method m = combat.getClass().getMethod("isInCombat", Player.class);
                           Object res = m.invoke(combat, player);
                           if (res instanceof Boolean b) return b;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                       try {
                           Method m = combat.getClass().getMethod("isInCombat", UUID.class);
                           Object res = m.invoke(combat, player.getUniqueId());
                           if (res instanceof Boolean b) return b;
-                      } catch (Exception ignored) {}
+                      } catch (Throwable ignored) {}
                   }
                   return false;
               }
