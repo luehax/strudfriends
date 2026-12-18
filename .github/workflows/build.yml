@@ -35,7 +35,7 @@ jobs:
           }
 
           group = 'net.strudsmp'
-          version = '1.0.3'
+          version = '1.0.4'
 
           java {
               toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -59,7 +59,7 @@ jobs:
 
           cat << 'EOF' > src/main/resources/plugin.yml
           name: StrudFriends
-          version: 1.0.3
+          version: 1.0.4
           main: net.strudsmp.friends.StrudFriendsPlugin
           api-version: '1.21'
           softdepend: [Vault, Strudeconomy, StrudEconomy, StrudsTPA, StrudsCombat, floodgate, Geyser-Spigot]
@@ -104,7 +104,7 @@ jobs:
 
                   Bukkit.getPluginManager().registerEvents(dialogGUI, this);
                   Bukkit.getPluginManager().registerEvents(new FriendEnforcementListener(this, friendManager), this);
-                  getLogger().info("StrudFriends v1.0.3 enabled.");
+                  getLogger().info("StrudFriends v1.0.4 enabled.");
               }
 
               @Override
@@ -132,6 +132,18 @@ jobs:
 
               public boolean areMutualFriends(java.util.UUID a, java.util.UUID b) {
                   return friendManager != null && friendManager.areMutualFriends(a, b);
+              }
+
+              public boolean canPay(java.util.UUID target, java.util.UUID sender) {
+                  return friendManager == null || friendManager.getSettings(target, sender).canPayYou;
+              }
+
+              public boolean canMessage(java.util.UUID target, java.util.UUID sender) {
+                  return friendManager == null || friendManager.getSettings(target, sender).canMessage;
+              }
+
+              public boolean canTeleportRequest(java.util.UUID target, java.util.UUID sender) {
+                  return friendManager == null || friendManager.getSettings(target, sender).canTeleportRequest;
               }
           }
           EOF
@@ -189,6 +201,7 @@ jobs:
 
           public class FriendManager {
               private final StrudFriendsPlugin plugin;
+              private final Object fileLock = new Object();
               private final File dataFile;
               private YamlConfiguration config;
 
@@ -244,18 +257,36 @@ jobs:
                   }
               }
 
-              public void save() {
-                  config = new YamlConfiguration();
+              private YamlConfiguration buildSnapshot() {
+                  YamlConfiguration snap = new YamlConfiguration();
                   for (Map.Entry<UUID, String> entry : cachedNames.entrySet()) {
-                      config.set("names." + entry.getKey(), entry.getValue());
+                      snap.set("names." + entry.getKey(), entry.getValue());
                   }
                   for (Map.Entry<UUID, Map<UUID, FriendSettings>> ownerEntry : follows.entrySet()) {
                       for (Map.Entry<UUID, FriendSettings> targetEntry : ownerEntry.getValue().entrySet()) {
-                          ConfigurationSection sec = config.createSection("players." + ownerEntry.getKey() + "." + targetEntry.getKey());
+                          ConfigurationSection sec = snap.createSection("players." + ownerEntry.getKey() + "." + targetEntry.getKey());
                           targetEntry.getValue().saveTo(sec);
                       }
                   }
-                  try { config.save(dataFile); } catch (IOException e) { e.printStackTrace(); }
+                  return snap;
+              }
+
+              public void save() {
+                  YamlConfiguration snap = buildSnapshot();
+                  config = snap;
+                  synchronized (fileLock) {
+                      try { snap.save(dataFile); } catch (IOException e) { e.printStackTrace(); }
+                  }
+              }
+
+              public void saveAsync() {
+                  YamlConfiguration snap = buildSnapshot();
+                  config = snap;
+                  Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                      synchronized (fileLock) {
+                          try { snap.save(dataFile); } catch (IOException e) { e.printStackTrace(); }
+                      }
+                  });
               }
 
               public void cacheName(UUID uuid, String name) {
@@ -624,6 +655,15 @@ jobs:
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           finishFriendDialog(p);
+                                          if (!FriendEnforcementListener.canReceiveTpaFromCore(p.getUniqueId(), targetId, false)) {
+                                              p.sendMessage(Component.text(targetName + " is not accepting /tpa requests right now.", NamedTextColor.RED));
+                                              return;
+                                          }
+                                          FriendSettings theirSettings = manager.getSettings(targetId, p.getUniqueId());
+                                          if (!theirSettings.canTeleportRequest) {
+                                              p.sendMessage(Component.text(targetName + " has disabled teleport requests from you.", NamedTextColor.RED));
+                                              return;
+                                          }
                                           p.performCommand("tpa " + targetName);
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -715,7 +755,7 @@ jobs:
                           DialogAction.customClick((r, a) -> {
                               toggler.run();
                               if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
-                              Bukkit.getScheduler().runTaskAsynchronously(plugin, manager::save);
+                              manager.saveAsync();
                           }, ClickCallback.Options.builder().uses(1).build())
                   );
               }
@@ -964,9 +1004,24 @@ jobs:
               private final StrudFriendsPlugin plugin;
               private final FriendManager manager;
 
-              private static final Set<String> MSG_CMDS = Set.of("msg", "tell", "w", "whisper", "m", "pm", "emsg", "etell", "ew", "ewhisper");
-              private static final Set<String> TPA_CMDS = Set.of("tpa", "tpahere", "call", "etpa", "etpahere");
-              private static final Set<String> PAY_CMDS = Set.of("pay", "sendmoney");
+              private static final Set<String> MSG_CMDS = Set.of("msg", "tell", "w", "whisper", "m", "pm", "dm", "message", "t", "directmessage",
+                      "emsg", "etell", "ew", "ewhisper", "em", "epm", "edm", "emessage", "et");
+              private static final Set<String> REPLY_CMDS = Set.of("r", "reply", "er", "ereply");
+              private static final Set<String> TPA_CMDS = Set.of("tpa", "tpahere", "call", "tpask", "etpa", "etpahere");
+              private static final Set<String> PAY_CMDS = Set.of("pay", "epay", "sendmoney");
+              private final java.util.Map<UUID, UUID> lastMessager = new java.util.HashMap<>();
+
+              static boolean canReceiveTpaFromCore(UUID sender, UUID target, boolean isHere) {
+                  Plugin core = Bukkit.getPluginManager().getPlugin("StrudSMPCore");
+                  if (core != null && core.isEnabled()) {
+                      try {
+                          Method m = core.getClass().getMethod("canReceiveTpa", UUID.class, UUID.class, boolean.class);
+                          Object res = m.invoke(core, sender, target, isHere);
+                          if (res instanceof Boolean b) return b;
+                      } catch (Exception ignored) {}
+                  }
+                  return true;
+              }
 
               public FriendEnforcementListener(StrudFriendsPlugin plugin, FriendManager manager) {
                   this.plugin = plugin;
@@ -1022,7 +1077,7 @@ jobs:
                   return false;
               }
 
-              @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+              @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
               public void onCommand(PlayerCommandPreprocessEvent event) {
                   String raw = event.getMessage().substring(1).trim();
                   if (raw.isEmpty()) return;
@@ -1035,16 +1090,38 @@ jobs:
 
                   if (parts.length < 2) return;
                   Player sender = event.getPlayer();
+
+                  if (REPLY_CMDS.contains(cmd)) {
+                      UUID replyTo = lastMessager.get(sender.getUniqueId());
+                      if (replyTo == null) return;
+                      Player target = Bukkit.getPlayer(replyTo);
+                      if (target == null || target.equals(sender)) return;
+                      FriendSettings ts = manager.getSettings(target.getUniqueId(), sender.getUniqueId());
+                      if (!ts.canMessage) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text(target.getName() + " has disabled private messages from you.", NamedTextColor.RED));
+                      } else {
+                          lastMessager.put(target.getUniqueId(), sender.getUniqueId());
+                      }
+                      return;
+                  }
+
                   Player target = Bukkit.getPlayerExact(parts[1]);
+                  if (target == null) target = Bukkit.getPlayer(parts[1]);
                   if (target == null || target.equals(sender)) return;
 
                   UUID senderId = sender.getUniqueId();
                   UUID targetId = target.getUniqueId();
                   FriendSettings targetSettings = manager.getSettings(targetId, senderId);
 
-                  if (MSG_CMDS.contains(cmd) && !targetSettings.canMessage) {
-                      event.setCancelled(true);
-                      sender.sendMessage(Component.text(target.getName() + " has disabled private messages from you.", NamedTextColor.RED));
+                  if (MSG_CMDS.contains(cmd)) {
+                      if (!targetSettings.canMessage) {
+                          event.setCancelled(true);
+                          sender.sendMessage(Component.text(target.getName() + " has disabled private messages from you.", NamedTextColor.RED));
+                      } else {
+                          lastMessager.put(targetId, senderId);
+                          lastMessager.put(senderId, targetId);
+                      }
                       return;
                   }
 
@@ -1057,13 +1134,17 @@ jobs:
                   }
 
                   if (TPA_CMDS.contains(cmd)) {
+                      boolean isHere = cmd.equals("tpahere") || cmd.equals("etpahere");
+                      if (!canReceiveTpaFromCore(senderId, targetId, isHere)) {
+                          event.setCancelled(true);
+                          return;
+                      }
                       if (!targetSettings.canTeleportRequest) {
                           event.setCancelled(true);
                           sender.sendMessage(Component.text(target.getName() + " has disabled teleport requests from you.", NamedTextColor.RED));
                           return;
                       }
 
-                      boolean isHere = cmd.equals("tpahere") || cmd.equals("etpahere");
                       // Never auto-accept /tpahere — always require manual accept in StrudsTPA
                       if (!isHere && targetSettings.autoAcceptTpas) {
                           event.setCancelled(true);
