@@ -125,6 +125,14 @@ jobs:
               public Economy getEconomy() {
                   return economy;
               }
+
+              public boolean isFollowing(java.util.UUID viewer, java.util.UUID target) {
+                  return friendManager != null && friendManager.isFollowing(viewer, target);
+              }
+
+              public boolean areMutualFriends(java.util.UUID a, java.util.UUID b) {
+                  return friendManager != null && friendManager.areMutualFriends(a, b);
+              }
           }
           EOF
 
@@ -540,6 +548,12 @@ jobs:
                       player.closeInventory();
               }
 
+              private void finishFriendDialog(Player player) {
+                  player.closeDialog();
+                  if (player.getOpenInventory().getTopInventory().getHolder() instanceof FriendsMenuHolder)
+                      player.closeInventory();
+              }
+
               public void openAddFollowDialog(Player viewer) {
                   ActionButton confirmBtn = ActionButton.create(
                           Component.text("Follow Player", NamedTextColor.GREEN),
@@ -569,6 +583,7 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text("Follow a Player", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(
                                           Component.text("Enter their exact username (include '.' prefix for Bedrock players).", NamedTextColor.GRAY)
@@ -615,6 +630,7 @@ jobs:
                                   250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
+                                          finishFriendDialog(p);
                                           finishFriendDialog(p);
                                           p.performCommand("tpa " + targetName);
                                       }
@@ -783,6 +799,7 @@ jobs:
                           DialogAction.customClick((response, audience) -> {
                               if (audience instanceof Player p) {
                                   finishFriendDialog(p);
+                                  finishFriendDialog(p);
                                   String amt = response.getText("pay_amount");
                                   if (amt != null && !amt.isBlank()) {
                                       p.performCommand("pay " + targetName + " " + amt.trim());
@@ -802,6 +819,7 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text("Pay " + targetName, NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(Component.text("Enter amount to send:", NamedTextColor.GRAY))))
                                   .inputs(List.of(DialogInput.text("pay_amount", Component.text("Amount")).build()))
