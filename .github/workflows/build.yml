@@ -973,6 +973,11 @@ jobs:
                   Plugin combat = Bukkit.getPluginManager().getPlugin("StrudsCombat");
                   if (combat != null && combat.isEnabled()) {
                       try {
+                          Method m = combat.getClass().getMethod("isInCombat", Player.class);
+                          Object res = m.invoke(combat, player);
+                          if (res instanceof Boolean b) return b;
+                      } catch (Exception ignored) {}
+                      try {
                           Method m = combat.getClass().getMethod("isInCombat", UUID.class);
                           Object res = m.invoke(combat, player.getUniqueId());
                           if (res instanceof Boolean b) return b;
@@ -1022,7 +1027,9 @@ jobs:
                           return;
                       }
 
-                      if (targetSettings.autoAcceptTpas) {
+                      boolean isHere = cmd.equals("tpahere") || cmd.equals("etpahere");
+                      // Never auto-accept /tpahere — always require manual accept in StrudsTPA
+                      if (!isHere && targetSettings.autoAcceptTpas) {
                           event.setCancelled(true);
 
                           if (isInCombat(sender) || isInCombat(target)) {
@@ -1030,24 +1037,13 @@ jobs:
                               return;
                           }
 
-                          boolean isHere = cmd.equals("tpahere") || cmd.equals("etpahere");
-                          if (isHere) {
-                              target.teleportAsync(sender.getLocation()).thenAccept(ok -> {
-                                  if (ok) {
-                                      sender.sendMessage(Component.text("✔ Auto-accepted! Teleported " + target.getName() + " to you.", NamedTextColor.GREEN));
-                                      target.sendMessage(Component.text("✔ Auto-accepted " + sender.getName() + "'s /tpahere.", NamedTextColor.GREEN));
-                                      target.playSound(target.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
-                                  }
-                              });
-                          } else {
-                              sender.teleportAsync(target.getLocation()).thenAccept(ok -> {
-                                  if (ok) {
-                                      sender.sendMessage(Component.text("✔ Auto-accepted by " + target.getName() + "! Teleported immediately.", NamedTextColor.GREEN));
-                                      target.sendMessage(Component.text("✔ Auto-accepted " + sender.getName() + "'s teleport request.", NamedTextColor.GREEN));
-                                      target.playSound(target.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
-                                  }
-                              });
-                          }
+                          sender.teleportAsync(target.getLocation()).thenAccept(ok -> {
+                              if (ok) {
+                                  sender.sendMessage(Component.text("✔ Auto-accepted by " + target.getName() + "! Teleported immediately.", NamedTextColor.GREEN));
+                                  target.sendMessage(Component.text("✔ Auto-accepted " + sender.getName() + "'s teleport request.", NamedTextColor.GREEN));
+                                  target.playSound(target.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 0.8f, 1.2f);
+                              }
+                          });
                       }
                   }
               }
