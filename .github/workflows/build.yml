@@ -360,7 +360,8 @@ jobs:
               private final NamespacedKey actionKey;
 
               private static class FriendsMenuHolder implements InventoryHolder {
-                  final int page;
+                  int page;
+                  int followingCount;
                   Inventory inv;
 
                   FriendsMenuHolder(int page) {
@@ -396,8 +397,9 @@ jobs:
                   int safePage = Math.max(0, Math.min(page, maxPages - 1));
 
                   FriendsMenuHolder holder = new FriendsMenuHolder(safePage);
+                  holder.followingCount = following.size();
                   Inventory inv = Bukkit.createInventory(holder, 54,
-                          Component.text("Friends (Following: " + following.size() + ")", NamedTextColor.DARK_PURPLE, TextDecoration.BOLD));
+                          Component.text("Friends (Following: " + following.size() + ")", NamedTextColor.DARK_GRAY));
                   holder.inv = inv;
 
                   int start = safePage * perPage;
@@ -440,8 +442,6 @@ jobs:
                       inv.setItem(i - start, head);
                   }
 
-                  ItemStack filler = menuBtn(Material.BLACK_STAINED_GLASS_PANE, " ", List.of(), null, NamedTextColor.GRAY);
-                  for (int i = 45; i < 54; i++) inv.setItem(i, filler);
 
                   if (safePage > 0) {
                       inv.setItem(45, menuBtn(Material.ARROW, "Previous Page", List.of("Go to Page " + safePage), "PREV_PAGE", NamedTextColor.YELLOW));
@@ -454,7 +454,18 @@ jobs:
                       inv.setItem(53, menuBtn(Material.ARROW, "Next Page", List.of("Go to Page " + (safePage + 2)), "NEXT_PAGE", NamedTextColor.YELLOW));
                   }
 
-                  viewer.openInventory(inv);
+                  Inventory current = viewer.getOpenInventory().getTopInventory();
+                  if (current.getHolder() instanceof FriendsMenuHolder shown
+                          && shown.followingCount == holder.followingCount && current.getSize() == inv.getSize()) {
+                      shown.page = safePage;
+                      for (int i = 0; i < inv.getSize(); i++) {
+                          ItemStack next = inv.getItem(i);
+                          if (!Objects.equals(current.getItem(i), next)) current.setItem(i, next);
+                      }
+                      viewer.closeDialog();
+                  } else {
+                      viewer.openInventory(inv);
+                  }
               }
 
               @EventHandler
@@ -483,8 +494,10 @@ jobs:
                           case "PREV_PAGE" -> openMainFriendsMenu(player, holder.page - 1);
                           case "NEXT_PAGE" -> openMainFriendsMenu(player, holder.page + 1);
                           case "ADD_FOLLOW" -> {
-                              player.closeInventory();
-                              openAddFollowDialog(player);
+                              Bukkit.getScheduler().runTask(plugin, () -> {
+                                  if (player.isOnline() && player.getOpenInventory().getTopInventory().getHolder() == holder)
+                                      openAddFollowDialog(player);
+                              });
                           }
                       }
                       return;
@@ -495,8 +508,10 @@ jobs:
                       try {
                           UUID targetId = UUID.fromString(targetStr);
                           player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.7f, 1.2f);
-                          player.closeInventory();
-                          openFriendProfileMenu(player, targetId);
+                          Bukkit.getScheduler().runTask(plugin, () -> {
+                              if (player.isOnline() && player.getOpenInventory().getTopInventory().getHolder() == holder)
+                                  openFriendProfileMenu(player, targetId);
+                          });
                       } catch (IllegalArgumentException ignored) {}
                   }
               }
@@ -516,6 +531,13 @@ jobs:
                   if (action != null) meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, action);
                   item.setItemMeta(meta);
                   return item;
+              }
+
+              // Teleport and Send Payment are terminal actions, unlike navigation.
+              private void finishFriendDialog(Player player) {
+                  player.closeDialog();
+                  if (player.getOpenInventory().getTopInventory().getHolder() instanceof FriendsMenuHolder)
+                      player.closeInventory();
               }
 
               public void openAddFollowDialog(Player viewer) {
@@ -547,6 +569,7 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text("Follow a Player", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(
                                           Component.text("Enter their exact username (include '.' prefix for Bedrock players).", NamedTextColor.GRAY)
                                   )))
@@ -573,7 +596,7 @@ jobs:
                           ActionButton.create(
                                   Component.text("View Stats", NamedTextColor.WHITE),
                                   Component.text("View " + targetName + "'s stats"),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) openStatsDialog(p, targetId);
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -581,7 +604,7 @@ jobs:
                           ActionButton.create(
                                   Component.text("Pay", NamedTextColor.WHITE),
                                   Component.text("Send money to " + targetName),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) openPayDialog(p, targetId);
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -589,9 +612,10 @@ jobs:
                           ActionButton.create(
                                   Component.text("Teleport", NamedTextColor.WHITE),
                                   Component.text("Teleport to " + targetName),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
+                                          finishFriendDialog(p);
                                           p.performCommand("tpa " + targetName);
                                       }
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -599,7 +623,7 @@ jobs:
                           ActionButton.create(
                                   Component.text("Settings", NamedTextColor.WHITE),
                                   Component.text("Configure permissions for " + targetName),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
                                   }, ClickCallback.Options.builder().uses(1).build())
@@ -607,7 +631,7 @@ jobs:
                           ActionButton.create(
                                   Component.text("Unfollow", NamedTextColor.RED),
                                   Component.text("Stop following " + targetName),
-                                  220,
+                                  250,
                                   DialogAction.customClick((r, a) -> {
                                       if (a instanceof Player p) {
                                           p.performCommand("unfollow " + targetName);
@@ -618,9 +642,9 @@ jobs:
                   );
 
                   ActionButton backBtn = ActionButton.create(
-                          Component.text("Back", NamedTextColor.WHITE),
+                          Component.text("Back", NamedTextColor.GRAY),
                           null,
-                          140,
+                          250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) {
                                   Bukkit.getScheduler().runTask(plugin, () -> openMainFriendsMenu(p));
@@ -629,7 +653,8 @@ jobs:
                   );
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
-                          .base(DialogBase.builder(Component.text(targetName + " — Friends", NamedTextColor.WHITE))
+                          .base(DialogBase.builder(Component.text(targetName + " - Friends", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(subHeader)))
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
@@ -653,17 +678,17 @@ jobs:
                   );
 
                   ActionButton backBtn = ActionButton.create(
-                          Component.text("Back", NamedTextColor.WHITE),
+                          Component.text("Back", NamedTextColor.GRAY),
                           null,
-                          220,
+                          250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) openFriendProfileMenu(p, targetId);
                           }, ClickCallback.Options.builder().uses(1).build())
                   );
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
-                          .base(DialogBase.builder(Component.text(targetName + " — Settings", NamedTextColor.WHITE))
-                                  .body(List.of(DialogBody.plainMessage(Component.text(targetName, NamedTextColor.WHITE))))
+                          .base(DialogBase.builder(Component.text(targetName + " - Settings", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .build())
                           .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
                   );
@@ -677,8 +702,8 @@ jobs:
 
                   return ActionButton.create(
                           text,
-                          Component.text("Click to toggle " + label),
-                          220,
+                          Component.text("Toggle " + label, NamedTextColor.GRAY),
+                          250,
                           DialogAction.customClick((r, a) -> {
                               toggler.run();
                               if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
@@ -729,16 +754,17 @@ jobs:
                   }
 
                   ActionButton backBtn = ActionButton.create(
-                          Component.text("Back", NamedTextColor.WHITE),
+                          Component.text("Back", NamedTextColor.GRAY),
                           null,
-                          140,
+                          250,
                           DialogAction.customClick((r, a) -> {
                               if (a instanceof Player p) openFriendProfileMenu(p, targetId);
                           }, ClickCallback.Options.builder().uses(1).build())
                   );
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
-                          .base(DialogBase.builder(Component.text(targetName + " — Stats", NamedTextColor.WHITE))
+                          .base(DialogBase.builder(Component.text(targetName + " - Stats", NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(lines)
                                   .build())
                           .type(DialogType.notice(backBtn))
@@ -756,6 +782,7 @@ jobs:
                           150,
                           DialogAction.customClick((response, audience) -> {
                               if (audience instanceof Player p) {
+                                  finishFriendDialog(p);
                                   String amt = response.getText("pay_amount");
                                   if (amt != null && !amt.isBlank()) {
                                       p.performCommand("pay " + targetName + " " + amt.trim());
@@ -775,6 +802,7 @@ jobs:
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text("Pay " + targetName, NamedTextColor.WHITE))
+                                  .pause(false).afterAction(DialogBase.DialogAfterAction.NONE)
                                   .body(List.of(DialogBody.plainMessage(Component.text("Enter amount to send:", NamedTextColor.GRAY))))
                                   .inputs(List.of(DialogInput.text("pay_amount", Component.text("Amount")).build()))
                                   .build())
