@@ -642,49 +642,53 @@ jobs:
                   String targetName = manager.getName(targetId);
                   FriendSettings settings = manager.getSettings(viewer.getUniqueId(), targetId);
 
-                  List<ActionButton> buttons = List.of(
-                          toggleButton("See Activity", settings.seeActivity, viewer, targetId, () -> settings.seeActivity = !settings.seeActivity),
-                          toggleButton("See Transactions", settings.seeTransactions, viewer, targetId, () -> settings.seeTransactions = !settings.seeTransactions),
-                          toggleButton("See Payment Activity", settings.seePaymentActivity, viewer, targetId, () -> settings.seePaymentActivity = !settings.seePaymentActivity),
-                          toggleButton("Can Message", settings.canMessage, viewer, targetId, () -> settings.canMessage = !settings.canMessage),
-                          toggleButton("Can Teleport Request", settings.canTeleportRequest, viewer, targetId, () -> settings.canTeleportRequest = !settings.canTeleportRequest),
-                          toggleButton("Auto Accept TPAs", settings.autoAcceptTpas, viewer, targetId, () -> settings.autoAcceptTpas = !settings.autoAcceptTpas),
-                          toggleButton("Can Pay You", settings.canPayYou, viewer, targetId, () -> settings.canPayYou = !settings.canPayYou)
+                  List<DialogInput> inputs = List.of(
+                          DialogInput.bool("seeActivity", Component.text("See Activity", NamedTextColor.WHITE)).initial(settings.seeActivity).build(),
+                          DialogInput.bool("seeTransactions", Component.text("See Transactions", NamedTextColor.WHITE)).initial(settings.seeTransactions).build(),
+                          DialogInput.bool("seePaymentActivity", Component.text("See Payment Activity", NamedTextColor.WHITE)).initial(settings.seePaymentActivity).build(),
+                          DialogInput.bool("canMessage", Component.text("Can Message", NamedTextColor.WHITE)).initial(settings.canMessage).build(),
+                          DialogInput.bool("canTeleportRequest", Component.text("Can Teleport Request", NamedTextColor.WHITE)).initial(settings.canTeleportRequest).build(),
+                          DialogInput.bool("autoAcceptTpas", Component.text("Auto Accept TPAs", NamedTextColor.WHITE)).initial(settings.autoAcceptTpas).build(),
+                          DialogInput.bool("canPayYou", Component.text("Can Pay You", NamedTextColor.WHITE)).initial(settings.canPayYou).build()
+                  );
+
+                  ActionButton saveBtn = ActionButton.create(
+                          Component.text("Save & Back", NamedTextColor.GREEN),
+                          null,
+                          150,
+                          DialogAction.customClick((response, audience) -> {
+                              Boolean b1 = response.getBoolean("seeActivity"); if (b1 != null) settings.seeActivity = b1;
+                              Boolean b2 = response.getBoolean("seeTransactions"); if (b2 != null) settings.seeTransactions = b2;
+                              Boolean b3 = response.getBoolean("seePaymentActivity"); if (b3 != null) settings.seePaymentActivity = b3;
+                              Boolean b4 = response.getBoolean("canMessage"); if (b4 != null) settings.canMessage = b4;
+                              Boolean b5 = response.getBoolean("canTeleportRequest"); if (b5 != null) settings.canTeleportRequest = b5;
+                              Boolean b6 = response.getBoolean("autoAcceptTpas"); if (b6 != null) settings.autoAcceptTpas = b6;
+                              Boolean b7 = response.getBoolean("canPayYou"); if (b7 != null) settings.canPayYou = b7;
+                              manager.save();
+                              if (audience instanceof Player p) {
+                                  Bukkit.getScheduler().runTask(plugin, () -> openFriendProfileMenu(p, targetId));
+                              }
+                          }, ClickCallback.Options.builder().uses(1).build())
                   );
 
                   ActionButton backBtn = ActionButton.create(
-                          Component.text("Back", NamedTextColor.WHITE),
+                          Component.text("Cancel", NamedTextColor.RED),
                           null,
-                          220,
+                          150,
                           DialogAction.customClick((r, a) -> {
-                              if (a instanceof Player p) openFriendProfileMenu(p, targetId);
+                              if (a instanceof Player p) Bukkit.getScheduler().runTask(plugin, () -> openFriendProfileMenu(p, targetId));
                           }, ClickCallback.Options.builder().uses(1).build())
                   );
 
                   Dialog dialog = Dialog.create(builder -> builder.empty()
                           .base(DialogBase.builder(Component.text(targetName + " — Settings", NamedTextColor.WHITE))
-                                  .body(List.of(DialogBody.plainMessage(Component.text(targetName, NamedTextColor.WHITE))))
+                                  .body(List.of(DialogBody.plainMessage(Component.text("Toggle permissions below, then click Save & Back.", NamedTextColor.GRAY))))
+                                  .inputs(inputs)
                                   .build())
-                          .type(DialogType.multiAction(buttons).exitAction(backBtn).columns(1).build())
+                          .type(DialogType.confirmation(saveBtn, backBtn))
                   );
 
                   viewer.showDialog(dialog);
-              }
-
-              private ActionButton toggleButton(String label, boolean state, Player viewer, UUID targetId, Runnable toggler) {
-                  Component text = Component.text(label + ": ", NamedTextColor.WHITE)
-                          .append(Component.text(state ? "ON" : "OFF", state ? NamedTextColor.GREEN : NamedTextColor.RED));
-
-                  return ActionButton.create(
-                          text,
-                          Component.text("Click to toggle " + label),
-                          220,
-                          DialogAction.customClick((r, a) -> {
-                              toggler.run();
-                              manager.save();
-                              if (a instanceof Player p) openFriendSettingsMenu(p, targetId);
-                          }, ClickCallback.Options.builder().uses(1).build())
-                  );
               }
 
               public void openStatsDialog(Player viewer, UUID targetId) {
